@@ -45,8 +45,8 @@ dialog{max-width:94vw;max-height:90vh;padding:8px;border:0}dialog img{max-width:
 <button id="refresh" class="secondary" disabled>更新</button>
 <select id="jobs" aria-label="合成履歴" disabled><option value="">履歴なし</option></select>
 <p id="jobstatus" class="muted"></p>
-<button id="saveall" disabled>全画像をZIPで保存</button>
-<p class="muted"><small>ZIPを展開すると個別のJPEG画像を取り出せます。</small></p>
+<button id="saveall" disabled>全画像をJPEGで一括保存</button>
+<p class="muted"><small>各画像を個別のJPEGとして保存します。ブラウザが複数ファイルのダウンロード許可を求めた場合は許可してください。</small></p>
 <div id="gallery"></div>
 </section>
 <p id="status" role="status" aria-live="polite"></p>
@@ -162,9 +162,10 @@ async function loadJob(){
   $("jobstatus").textContent=result.count+"枚から"+result.files.length+"枚生成・"+result.width+" × "+result.height;
   for(const entry of result.files){
     if(!modes.includes(entry.mode)||entry.file!==entry.mode+".jpg")continue;
-    const blob=await api("/contents/jobs/"+job+"/output/"+entry.file+"?ref=main",{raw:true});
+    const raw=await api("/contents/jobs/"+job+"/output/"+entry.file+"?ref=main",{raw:true});
+    const blob=new Blob([raw],{type:"image/jpeg"});
     if(current!==epoch)return;
-    const u=URL.createObjectURL(blob);urls.push(u);downloads.push({name:entry.file,blob});
+    const u=URL.createObjectURL(blob);urls.push(u);downloads.push({name:entry.file,url:u});
     const f=document.createElement("figure"),im=document.createElement("img"),cap=document.createElement("figcaption"),title=document.createElement("span"),a=document.createElement("a");
     im.src=u;im.alt=labels[entry.mode];title.textContent=labels[entry.mode];
     a.href=u;a.download=job+"-"+entry.file;a.className="save";a.textContent="保存";
@@ -173,41 +174,18 @@ async function loadJob(){
   }
   $("saveall").disabled=downloads.length===0;
 }
-const crcTable=Uint32Array.from({length:256},(_,n)=>{
-  let c=n;for(let k=0;k<8;k++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0;
-});
-function crc32(bytes){
-  let c=0xffffffff;for(const b of bytes)c=crcTable[(c^b)&255]^(c>>>8);return (c^0xffffffff)>>>0;
-}
-// ZIP store method: JPEG data is already compressed. No external library or server.
-async function makeZip(files){
-  const parts=[],central=[];let offset=0,centralSize=0;
-  const enc=new TextEncoder();
-  const header=(n)=>{const b=new Uint8Array(n);return {b,v:new DataView(b.buffer)};};
-  for(const file of files){
-    const name=enc.encode(file.name),data=new Uint8Array(await file.blob.arrayBuffer()),crc=crc32(data);
-    const l=header(30);l.v.setUint32(0,0x04034b50,true);l.v.setUint16(4,20,true);l.v.setUint16(6,0x800,true);
-    l.v.setUint16(12,33,true);l.v.setUint32(14,crc,true);l.v.setUint32(18,data.length,true);l.v.setUint32(22,data.length,true);l.v.setUint16(26,name.length,true);
-    const c=header(46);c.v.setUint32(0,0x02014b50,true);c.v.setUint16(4,20,true);c.v.setUint16(6,20,true);c.v.setUint16(8,0x800,true);
-    c.v.setUint16(14,33,true);c.v.setUint32(16,crc,true);c.v.setUint32(20,data.length,true);c.v.setUint32(24,data.length,true);c.v.setUint16(28,name.length,true);c.v.setUint32(42,offset,true);
-    parts.push(l.b,name,data);central.push(c.b,name);offset+=30+name.length+data.length;centralSize+=46+name.length;
-  }
-  const e=header(22);e.v.setUint32(0,0x06054b50,true);e.v.setUint16(8,files.length,true);e.v.setUint16(10,files.length,true);e.v.setUint32(12,centralSize,true);e.v.setUint32(16,offset,true);
-  return new Blob([...parts,...central,e.b],{type:"application/zip"});
-}
-$("saveall").onclick=async()=>{
-  const snapshot=downloads.slice(),job=$("jobs").value,current=epoch;
+// Trigger individual JPEG downloads from the original user gesture.
+// The browser may require permission for automatic multiple downloads.
+$("saveall").onclick=()=>{
+  const snapshot=downloads.slice(),job=$("jobs").value;
   if(!snapshot.length)return;
-  $("saveall").disabled=true;
-  try{
-    const zip=await makeZip(snapshot);
-    if(current!==epoch)return;
-    const u=URL.createObjectURL(zip),a=document.createElement("a");
-    a.href=u;a.download="MultiExposure-"+job+".zip";document.body.append(a);a.click();a.remove();
-    setTimeout(()=>URL.revokeObjectURL(u),60000);
-    msg(snapshot.length+"枚のZIPを作成しました。");
-  }catch(e){msg("ZIP作成エラー: "+e.message);}
-  finally{if(current===epoch)$("saveall").disabled=downloads.length===0;}
+  for(const file of snapshot){
+    const a=document.createElement("a");
+    a.href=file.url;
+    a.download=job+"-"+file.name;
+    document.body.append(a);a.click();a.remove();
+  }
+  msg(snapshot.length+"枚のダウンロードを要求しました。Chromeのダウンロード一覧で保存結果をご確認ください。複数ダウンロードがブロックされた場合は、許可してから再試行するか、各画像の保存ボタンを使用してください。");
 };
 $("close").onclick=()=>$("viewer").close();
 $("refresh").onclick=()=>refreshJobs().catch(e=>msg(e.message));
