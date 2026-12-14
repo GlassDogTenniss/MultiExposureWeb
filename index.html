@@ -35,10 +35,12 @@ dialog{max-width:94vw;max-height:90vh;padding:8px;border:0}dialog img{max-width:
 </section>
 <section>
 <h2>写真を合成</h2>
+<label for="effect">実行する効果</label>
+<select id="effect" disabled><option value="multi_exposure">多重露光（12種類）</option><option value="fuwa">ふわふわ（6種類）</option></select>
 <input id="files" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple disabled>
 <p id="selection" class="muted">写真を2〜40枚選択（合計120MBまで）。</p>
 <button id="submit" disabled>合成する</button>
-<p><small>縦横比は最初の写真に合わせて中央を切り出します。長辺最大2048px。位置合わせなし。スリットは選択順、差分は1枚目を基準、RGBは最初・中央・最後、クロマキーは1枚目を背景、2枚目以降を前景にします。緑・青の背景がある素材向けです。</small></p>
+<p id="effecthelp"><small>多重露光：2〜40枚。長辺最大2048px。位置合わせなし。スリットは選択順、差分は1枚目を基準、RGBは最初・中央・最後、クロマキーは1枚目を背景にします。</small></p>
 </section>
 <section>
 <h2>合成結果</h2>
@@ -55,15 +57,21 @@ dialog{max-width:94vw;max-height:90vh;padding:8px;border:0}dialog img{max-width:
 "use strict";
 const $=id=>document.getElementById(id);
 const base="https://api.github.com/repos/GlassDogTenniss/MultiExposure";
-const labels={mean:"加算平均",max:"比較明",min:"比較暗",add:"加算",median:"中央値",screen:"スクリーン",slit_x:"スリットスキャン（横）",slit_y:"スリットスキャン（縦）",difference:"差分合成",rgb:"RGB色分解合成",chroma_green:"クロマキー（緑）",chroma_blue:"クロマキー（青）"};
+const labels={mean:"加算平均",max:"比較明",min:"比較暗",add:"加算",median:"中央値",screen:"スクリーン",slit_x:"スリットスキャン（横）",slit_y:"スリットスキャン（縦）",difference:"差分合成",rgb:"RGB色分解合成",chroma_green:"クロマキー（緑）",chroma_blue:"クロマキー（青）",soft_glow:"ソフトグロー",bloom:"ブルーム",mist:"ミスト",black_mist:"ブラックミスト",orton:"オートン効果",high_key:"ハイキー"};
 const modes=Object.keys(labels);
 let token="",busy=false,urls=[],downloads=[],timer=null,epoch=0;
 const msg=t=>{$("status").textContent=t;};
+function selectionLabel(){
+  const fuwa=$("effect").value==="fuwa", n=$("files").files.length;
+  $("selection").textContent=n?n+"枚を選択しました。":(fuwa?"写真を1枚選択（15MB以下）。":"写真を2〜40枚選択（合計120MBまで）。");
+}
 function controls(){
   $("connect").disabled=busy||!!token;
   $("disconnect").disabled=busy||!token;
+  $("effect").disabled=busy||!token;
   $("files").disabled=busy||!token;
-  $("submit").disabled=busy||!token||$("files").files.length<2;
+  const n=$("files").files.length, fuwa=$("effect").value==="fuwa";
+  $("submit").disabled=busy||!token||(fuwa?n!==1:n<2||n>40);
   $("refresh").disabled=busy||!token;
   $("jobs").disabled=busy||!token;
 }
@@ -85,7 +93,7 @@ function clearGallery(){
 }
 function disconnect(){
   epoch++;stopTimer();clearGallery();token="";$("token").value="";
-  $("files").value="";$("selection").textContent="写真を2〜40枚選択（合計120MBまで）。";
+  $("files").value="";selectionLabel();
   $("jobs").replaceChildren(new Option("履歴なし",""));$("jobstatus").textContent="";
   controls();msg("切断しました。");
 }
@@ -98,7 +106,13 @@ $("connect").onclick=async()=>{
   catch(e){disconnect();msg(e.message);}
   finally{busy=false;controls();}
 };
-$("files").onchange=()=>{$("selection").textContent=$("files").files.length+"枚を選択しました。";controls();};
+$("files").onchange=()=>{selectionLabel();controls();};
+$("effect").onchange=()=>{
+  const fuwa=$("effect").value==="fuwa";
+  $("files").value="";$("files").multiple=!fuwa;
+  $("effecthelp").textContent=fuwa?"写真1枚からソフトグロー・ブルーム・ミスト・ブラックミスト・オートン効果・ハイキーの6枚のみ生成します。長辺最大2048px。":"多重露光：2〜40枚。長辺最大2048px。縦横比は1枚目に合わせて中央を切り出します。位置合わせなし。スリットは選択順、差分は1枚目を基準、RGBは最初・中央・最後、クロマキーは1枚目を背景にします。";
+  selectionLabel();controls();
+};
 function fileExt(f){
   const e=f.name.split(".").pop().toLowerCase();return e==="jpeg"?"jpg":e;
 }
@@ -123,8 +137,9 @@ async function publish(entries,job){
 }
 $("submit").onclick=async()=>{
   const files=Array.from($("files").files);
-  if(files.length<2||files.length>40||files.some(f=>!["jpg","png","webp"].includes(fileExt(f))||f.size>15*1024*1024)||files.reduce((n,f)=>n+f.size,0)>120*1024*1024){
-    msg("JPG・PNG・WebPを2〜40枚、各15MB以下・合計120MB以下で選択してください。");return;
+  const effect=$("effect").value,fuwa=effect==="fuwa";
+  if((fuwa?files.length!==1:files.length<2||files.length>40)||files.some(f=>!["jpg","png","webp"].includes(fileExt(f))||f.size>15*1024*1024)||files.reduce((n,f)=>n+f.size,0)>120*1024*1024){
+    msg(fuwa?"JPG・PNG・WebPを1枚（15MB以下）選択してください。":"JPG・PNG・WebPを2〜40枚、各15MB以下・合計120MB以下で選択してください。");return;
   }
   busy=true;stopTimer();controls();
   try{
@@ -135,7 +150,7 @@ $("submit").onclick=async()=>{
       const blob=await api("/git/blobs",{method:"POST",body:{content:await b64(files[i]),encoding:"base64"}});
       names.push(name);entries.push({path:"jobs/"+job+"/input/"+name,mode:"100644",type:"blob",sha:blob.sha});
     }
-    const req=await api("/git/blobs",{method:"POST",body:{content:JSON.stringify({version:1,files:names}),encoding:"utf-8"}});
+    const req=await api("/git/blobs",{method:"POST",body:{content:JSON.stringify({version:1,effect,files:names}),encoding:"utf-8"}});
     entries.push({path:"jobs/"+job+"/request.json",mode:"100644",type:"blob",sha:req.sha});
     await publish(entries,job);
     $("files").value="";$("selection").textContent="送信済み。次の写真を選択できます。";
@@ -159,7 +174,7 @@ async function loadJob(){
   catch(e){if(current!==epoch)return;if(e.status===404){$("jobstatus").textContent="処理待ち（PCが起動し、定期実行が有効であることを確認してください）";timer=setTimeout(()=>loadJob().catch(e=>msg(e.message)),15000);return;}throw e;}
   if(current!==epoch)return;
   if(result.state!=="done"){$("jobstatus").textContent="処理エラー: "+(result.message||"不明");return;}
-  $("jobstatus").textContent=result.count+"枚から"+result.files.length+"枚生成・"+result.width+" × "+result.height;
+  $("jobstatus").textContent=(result.effect==="fuwa"?"ふわふわ":"多重露光")+" / "+result.count+"枚から"+result.files.length+"枚生成・"+result.width+" × "+result.height;
   for(const entry of result.files){
     if(!modes.includes(entry.mode)||entry.file!==entry.mode+".jpg")continue;
     const raw=await api("/contents/jobs/"+job+"/output/"+entry.file+"?ref=main",{raw:true});
