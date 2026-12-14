@@ -38,13 +38,15 @@ dialog{max-width:94vw;max-height:90vh;padding:8px;border:0}dialog img{max-width:
 <input id="files" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple disabled>
 <p id="selection" class="muted">写真を2〜40枚選択（合計120MBまで）。</p>
 <button id="submit" disabled>合成する</button>
-<p><small>縦横比は最初の写真に合わせて中央を切り出します。長辺最大2048px。位置合わせなし。</small></p>
+<p><small>縦横比は最初の写真に合わせて中央を切り出します。長辺最大2048px。位置合わせなし。スリットは選択順、差分は1枚目を基準、RGBは最初・中央・最後、クロマキーは1枚目を背景、2枚目以降を前景にします。緑・青の背景がある素材向けです。</small></p>
 </section>
 <section>
 <h2>合成結果</h2>
 <button id="refresh" class="secondary" disabled>更新</button>
 <select id="jobs" aria-label="合成履歴" disabled><option value="">履歴なし</option></select>
 <p id="jobstatus" class="muted"></p>
+<button id="saveall" disabled>全画像をZIPで保存</button>
+<p class="muted"><small>ZIPを展開すると個別のJPEG画像を取り出せます。</small></p>
 <div id="gallery"></div>
 </section>
 <p id="status" role="status" aria-live="polite"></p>
@@ -53,9 +55,9 @@ dialog{max-width:94vw;max-height:90vh;padding:8px;border:0}dialog img{max-width:
 "use strict";
 const $=id=>document.getElementById(id);
 const base="https://api.github.com/repos/GlassDogTenniss/MultiExposure";
-const labels={mean:"加算平均",max:"比較明",min:"比較暗",add:"加算",median:"中央値",screen:"スクリーン"};
+const labels={mean:"加算平均",max:"比較明",min:"比較暗",add:"加算",median:"中央値",screen:"スクリーン",slit_x:"スリットスキャン（横）",slit_y:"スリットスキャン（縦）",difference:"差分合成",rgb:"RGB色分解合成",chroma_green:"クロマキー（緑）",chroma_blue:"クロマキー（青）"};
 const modes=Object.keys(labels);
-let token="",busy=false,urls=[],timer=null,epoch=0;
+let token="",busy=false,urls=[],downloads=[],timer=null,epoch=0;
 const msg=t=>{$("status").textContent=t;};
 function controls(){
   $("connect").disabled=busy||!!token;
@@ -76,6 +78,7 @@ async function api(path,{method="GET",body,raw=false}={}){
 }
 function stopTimer(){if(timer!==null){clearTimeout(timer);timer=null;}}
 function clearGallery(){
+  downloads=[];$("saveall").disabled=true;
   if($("viewer").open)$("viewer").close();
   $("full").removeAttribute("src");$("fullsave").removeAttribute("href");
   $("gallery").replaceChildren();urls.forEach(u=>URL.revokeObjectURL(u));urls=[];
@@ -156,19 +159,56 @@ async function loadJob(){
   catch(e){if(current!==epoch)return;if(e.status===404){$("jobstatus").textContent="処理待ち（PCが起動し、定期実行が有効であることを確認してください）";timer=setTimeout(()=>loadJob().catch(e=>msg(e.message)),15000);return;}throw e;}
   if(current!==epoch)return;
   if(result.state!=="done"){$("jobstatus").textContent="処理エラー: "+(result.message||"不明");return;}
-  $("jobstatus").textContent=result.count+"枚・"+result.width+" × "+result.height;
+  $("jobstatus").textContent=result.count+"枚から"+result.files.length+"枚生成・"+result.width+" × "+result.height;
   for(const entry of result.files){
     if(!modes.includes(entry.mode)||entry.file!==entry.mode+".jpg")continue;
     const blob=await api("/contents/jobs/"+job+"/output/"+entry.file+"?ref=main",{raw:true});
     if(current!==epoch)return;
-    const u=URL.createObjectURL(blob);urls.push(u);
+    const u=URL.createObjectURL(blob);urls.push(u);downloads.push({name:entry.file,blob});
     const f=document.createElement("figure"),im=document.createElement("img"),cap=document.createElement("figcaption"),title=document.createElement("span"),a=document.createElement("a");
     im.src=u;im.alt=labels[entry.mode];title.textContent=labels[entry.mode];
     a.href=u;a.download=job+"-"+entry.file;a.className="save";a.textContent="保存";
     im.onclick=()=>{$("full").src=u;$("fullsave").href=u;$("fullsave").download=a.download;$("viewer").showModal();};
     cap.append(title,a);f.append(im,cap);$("gallery").append(f);
   }
+  $("saveall").disabled=downloads.length===0;
 }
+const crcTable=Uint32Array.from({length:256},(_,n)=>{
+  let c=n;for(let k=0;k<8;k++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0;
+});
+function crc32(bytes){
+  let c=0xffffffff;for(const b of bytes)c=crcTable[(c^b)&255]^(c>>>8);return (c^0xffffffff)>>>0;
+}
+// ZIP store method: JPEG data is already compressed. No external library or server.
+async function makeZip(files){
+  const parts=[],central=[];let offset=0,centralSize=0;
+  const enc=new TextEncoder();
+  const header=(n)=>{const b=new Uint8Array(n);return {b,v:new DataView(b.buffer)};};
+  for(const file of files){
+    const name=enc.encode(file.name),data=new Uint8Array(await file.blob.arrayBuffer()),crc=crc32(data);
+    const l=header(30);l.v.setUint32(0,0x04034b50,true);l.v.setUint16(4,20,true);l.v.setUint16(6,0x800,true);
+    l.v.setUint16(12,33,true);l.v.setUint32(14,crc,true);l.v.setUint32(18,data.length,true);l.v.setUint32(22,data.length,true);l.v.setUint16(26,name.length,true);
+    const c=header(46);c.v.setUint32(0,0x02014b50,true);c.v.setUint16(4,20,true);c.v.setUint16(6,20,true);c.v.setUint16(8,0x800,true);
+    c.v.setUint16(14,33,true);c.v.setUint32(16,crc,true);c.v.setUint32(20,data.length,true);c.v.setUint32(24,data.length,true);c.v.setUint16(28,name.length,true);c.v.setUint32(42,offset,true);
+    parts.push(l.b,name,data);central.push(c.b,name);offset+=30+name.length+data.length;centralSize+=46+name.length;
+  }
+  const e=header(22);e.v.setUint32(0,0x06054b50,true);e.v.setUint16(8,files.length,true);e.v.setUint16(10,files.length,true);e.v.setUint32(12,centralSize,true);e.v.setUint32(16,offset,true);
+  return new Blob([...parts,...central,e.b],{type:"application/zip"});
+}
+$("saveall").onclick=async()=>{
+  const snapshot=downloads.slice(),job=$("jobs").value,current=epoch;
+  if(!snapshot.length)return;
+  $("saveall").disabled=true;
+  try{
+    const zip=await makeZip(snapshot);
+    if(current!==epoch)return;
+    const u=URL.createObjectURL(zip),a=document.createElement("a");
+    a.href=u;a.download="MultiExposure-"+job+".zip";document.body.append(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(u),60000);
+    msg(snapshot.length+"枚のZIPを作成しました。");
+  }catch(e){msg("ZIP作成エラー: "+e.message);}
+  finally{if(current===epoch)$("saveall").disabled=downloads.length===0;}
+};
 $("close").onclick=()=>$("viewer").close();
 $("refresh").onclick=()=>refreshJobs().catch(e=>msg(e.message));
 $("jobs").onchange=()=>loadJob().catch(e=>msg(e.message));
